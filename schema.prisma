@@ -1,0 +1,233 @@
+// Schéma de données Koya (PostgreSQL).
+// Montants en entiers FCFA (pas de décimales). Dates de séjour en type DATE (sans heure).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  GUEST
+  HOST
+  ADMIN
+}
+
+enum EstablishmentType {
+  HOTEL
+  RESIDENCE
+  GUESTHOUSE
+  OTHER
+}
+
+// DRAFT = en cours de rédaction (ou renvoyé pour correction) · PENDING_REVIEW = en attente de validation Koya
+enum EstablishmentStatus {
+  DRAFT
+  PENDING_REVIEW
+  ACTIVE
+  SUSPENDED
+  DEACTIVATED
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  DECLINED
+  CANCELLED
+  EXPIRED
+  COMPLETED
+}
+
+enum ReportStatus {
+  OPEN
+  RESOLVED
+  DISMISSED
+}
+
+model User {
+  id            Int      @id @default(autoincrement())
+  email         String   @unique
+  passwordHash  String
+  name          String
+  phone         String
+  role          Role     @default(GUEST)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  establishment Establishment?
+  bookings      Booking[]
+  notifications Notification[]
+  reports       Report[]
+
+  @@index([role])
+}
+
+model City {
+  id             Int      @id @default(autoincrement())
+  name           String
+  slug           String   @unique
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  establishments Establishment[]
+}
+
+model Amenity {
+  id             Int    @id @default(autoincrement())
+  code           String @unique
+  label          String
+
+  establishments EstablishmentAmenity[]
+}
+
+model Establishment {
+  id           Int                 @id @default(autoincrement())
+  ownerId      Int                 @unique // MVP : un compte professionnel = un établissement
+  cityId       Int
+  name         String
+  slug         String              @unique
+  type         EstablishmentType   @default(HOTEL)
+  description  String              @default("")
+  address      String              @default("")
+  phone        String              @default("")
+  rules        String              @default("")
+  checkInTime  String              @default("14:00")
+  checkOutTime String              @default("12:00")
+  status       EstablishmentStatus @default(DRAFT)
+  statusReason String              @default("")
+  isDemo       Boolean             @default(false)
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+
+  owner     User                   @relation(fields: [ownerId], references: [id])
+  city      City                   @relation(fields: [cityId], references: [id])
+  photos    Photo[]
+  amenities EstablishmentAmenity[]
+  roomTypes RoomType[]
+  bookings  Booking[]
+  reports   Report[]
+
+  @@index([cityId, status])
+}
+
+model EstablishmentAmenity {
+  establishmentId Int
+  amenityId       Int
+
+  establishment Establishment @relation(fields: [establishmentId], references: [id], onDelete: Cascade)
+  amenity       Amenity       @relation(fields: [amenityId], references: [id], onDelete: Cascade)
+
+  @@id([establishmentId, amenityId])
+}
+
+model Photo {
+  id              Int      @id @default(autoincrement())
+  establishmentId Int
+  url             String
+  alt             String   @default("")
+  position        Int      @default(0)
+  isDemo          Boolean  @default(false)
+  createdAt       DateTime @default(now())
+
+  establishment Establishment @relation(fields: [establishmentId], references: [id], onDelete: Cascade)
+
+  @@index([establishmentId, position])
+}
+
+model RoomType {
+  id              Int      @id @default(autoincrement())
+  establishmentId Int
+  name            String
+  description     String   @default("")
+  capacityPerRoom Int
+  roomCount       Int      // nombre de chambres identiques de ce type
+  pricePerNight   Int      // FCFA
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  establishment Establishment        @relation(fields: [establishmentId], references: [id], onDelete: Cascade)
+  overrides     RoomDayOverride[]
+  bookings      Booking[]
+
+  @@index([establishmentId])
+}
+
+// Exception pour une date : chambres fermées (0 = aucune) et/ou prix spécial (null = prix normal).
+model RoomDayOverride {
+  id          Int      @id @default(autoincrement())
+  roomTypeId  Int
+  date        DateTime @db.Date
+  roomsClosed Int      @default(0)
+  price       Int?
+
+  roomType RoomType @relation(fields: [roomTypeId], references: [id], onDelete: Cascade)
+
+  @@unique([roomTypeId, date])
+}
+
+model Booking {
+  id              Int           @id @default(autoincrement())
+  guestId         Int
+  roomTypeId      Int
+  establishmentId Int
+  checkIn         DateTime      @db.Date
+  checkOut        DateTime      @db.Date // jour du départ : la nuit de départ n'est pas occupée
+  rooms           Int           @default(1)
+  guests          Int
+  totalPrice      Int           // FCFA, calculé par le serveur et figé à la demande
+  status          BookingStatus @default(PENDING)
+  guestName       String
+  guestPhone      String
+  note            String        @default("")
+  decisionReason  String        @default("")
+  cancelledBy     String?       // "GUEST" ou "HOST"
+  expiresAt       DateTime
+  decidedAt       DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  guest         User          @relation(fields: [guestId], references: [id])
+  roomType      RoomType      @relation(fields: [roomTypeId], references: [id])
+  establishment Establishment @relation(fields: [establishmentId], references: [id])
+
+  @@index([roomTypeId, status, checkIn, checkOut])
+  @@index([establishmentId, status])
+  @@index([guestId, status])
+}
+
+model Notification {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  title     String
+  body      String
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+}
+
+model Report {
+  id              Int          @id @default(autoincrement())
+  reporterId      Int
+  establishmentId Int?
+  bookingId       Int?
+  reason          String
+  details         String
+  status          ReportStatus @default(OPEN)
+  adminNote       String       @default("")
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  reporter      User           @relation(fields: [reporterId], references: [id])
+  establishment Establishment? @relation(fields: [establishmentId], references: [id])
+
+  @@index([status])
+}
